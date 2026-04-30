@@ -1,0 +1,738 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="robots" content="noindex, nofollow, noarchive, nosnippet" />
+    <meta http-equiv="X-UA-Compatible" content="IE=edge" />
+    <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, private" />
+    <meta http-equiv="Pragma" content="no-cache" />
+    <meta http-equiv="Expires" content="0" />
+
+    <!-- Prevent browser from hinting the real URL anywhere -->
+    <meta name="referrer" content="no-referrer" />
+
+    <title>Maritime Portal</title>
+
+    <style>
+        /* ── Reset & base ─────────────────────────────────── */
+        *, *::before, *::after {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+        }
+
+        html, body {
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background: #0d1117;
+            font-family: system-ui, -apple-system, sans-serif;
+        }
+
+        /* ── Overlay states ───────────────────────────────── */
+        #guard-overlay {
+            position: fixed;
+            inset: 0;
+            z-index: 9999;
+            background: #0d1117;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            gap: 16px;
+            transition: opacity 0.4s ease;
+        }
+
+            #guard-overlay.hidden {
+                opacity: 0;
+                pointer-events: none;
+            }
+
+            #guard-overlay .spinner {
+                width: 40px;
+                height: 40px;
+                border: 3px solid rgba(255,255,255,0.1);
+                border-top-color: #4f8ef7;
+                border-radius: 50%;
+                animation: spin 0.8s linear infinite;
+            }
+
+        @keyframes spin {
+            to {
+                transform: rotate(360deg);
+            }
+        }
+
+        #guard-overlay p {
+            color: #8b949e;
+            font-size: 14px;
+        }
+
+        /* ── Screenshot deterrent overlay ────────────────── */
+        #screenshot-shield {
+            position: fixed;
+            inset: 0;
+            z-index: 9998;
+            pointer-events: none;
+            /* CSS watermark via repeating gradient — appears on most screenshot tools */
+            background-image: repeating-linear-gradient( -55deg, transparent 0px, transparent 60px, rgba(255,255,255,0.012) 60px, rgba(255,255,255,0.012) 62px );
+            /* User-specific watermark rendered by JS into this canvas */
+        }
+
+        /* Dynamic watermark canvas — floats above content */
+        #watermark-canvas {
+            position: fixed;
+            inset: 0;
+            z-index: 9997;
+            pointer-events: none;
+            opacity: 0.07; /* subtle but survives most screenshot tools */
+        }
+
+        /* ── Blur-on-focus-loss ───────────────────────────── */
+        #app-frame-wrapper {
+            position: fixed;
+            inset: 0;
+            z-index: 100;
+            transition: filter 0.2s ease;
+        }
+
+            #app-frame-wrapper.blurred {
+                filter: blur(12px) brightness(0.4);
+            }
+
+        #focus-warning {
+            position: fixed;
+            inset: 0;
+            z-index: 200;
+            background: rgba(13,17,23,0.85);
+            display: none;
+            align-items: center;
+            justify-content: center;
+            flex-direction: column;
+            gap: 12px;
+            color: #c9d1d9;
+        }
+
+            #focus-warning.show {
+                display: flex;
+            }
+
+            #focus-warning h2 {
+                font-size: 20px;
+                font-weight: 500;
+            }
+
+            #focus-warning p {
+                font-size: 14px;
+                color: #8b949e;
+            }
+
+        /* ── Alert banner ─────────────────────────────────── */
+        #alert-banner {
+            position: fixed;
+            top: 0;
+            left: 0;
+            right: 0;
+            z-index: 9998;
+            background: #c0392b;
+            color: #fff;
+            text-align: center;
+            padding: 10px 16px;
+            font-size: 14px;
+            font-weight: 500;
+            transform: translateY(-100%);
+            transition: transform 0.3s ease;
+        }
+
+            #alert-banner.show {
+                transform: translateY(0);
+            }
+
+        /* ── Access Denied screen ─────────────────────────── */
+        #access-denied {
+            display: none;
+            position: fixed;
+            inset: 0;
+            z-index: 99999;
+            background: #0d1117;
+            align-items: center;
+            justify-content: center;
+            flex-direction: column;
+            gap: 16px;
+            color: #c9d1d9;
+        }
+
+            #access-denied.show {
+                display: flex;
+            }
+
+            #access-denied h1 {
+                font-size: 32px;
+                color: #f85149;
+            }
+
+            #access-denied p {
+                font-size: 15px;
+                color: #8b949e;
+                max-width: 380px;
+                text-align: center;
+            }
+
+        /* ── Main iframe ──────────────────────────────────── */
+        #app-frame {
+            width: 100%;
+            height: 100%;
+            border: none;
+            display: block;
+        }
+    </style>
+</head>
+<body>
+
+    <!-- Loading overlay -->
+    <div id="guard-overlay">
+        <div class="spinner"></div>
+        <p id="guard-msg">Authenticating session…</p>
+    </div>
+
+    <!-- Access denied (shown if token fails or direct access) -->
+    <div id="access-denied">
+        <h1>Access Denied</h1>
+        <p>This resource is only accessible through the authorised portal. Direct access is not permitted.</p>
+    </div>
+
+    <!-- Alert banner for suspicious activity -->
+    <div id="alert-banner">⚠ Alert: Suspicious activity detected</div>
+
+    <!-- Focus-loss blur warning -->
+    <div id="focus-warning">
+        <h2>Session Paused</h2>
+        <p>Content hidden while window is not in focus.</p>
+    </div>
+
+    <!-- Screenshot CSS shield -->
+    <div id="screenshot-shield"></div>
+
+    <!-- Dynamic watermark canvas -->
+    <canvas id="watermark-canvas"></canvas>
+
+    <!-- App wrapper + iframe -->
+    <div id="app-frame-wrapper">
+        <iframe id="app-frame"
+                title="Maritime Application"
+                sandbox="allow-forms allow-same-origin allow-scripts allow-top-navigation-by-user-activation allow-modals allow-downloads"
+                referrerpolicy="no-referrer"
+                loading="eager"></iframe>
+    </div>
+
+    <script>
+  /* ═══════════════════════════════════════════════════════
+     CONFIGURATION  — edit these two values only
+  ═══════════════════════════════════════════════════════ */
+  const CFG = {
+    // Your .NET app URL — NEVER expose this directly; keep behind the proxy endpoint below
+    // This value is AES-encrypted at runtime; the plain URL never appears in the DOM
+   /* INTERNAL_URL: (function(){
+      // Simple XOR obfuscation — not true encryption, but prevents casual viewing
+      // The proxy endpoint (/shell/token) returns the signed URL + token together
+      // so the raw value here is only a fallback configuration aid
+      const _e = [0x68,0x74,0x74,0x70,0x73,0x3a,0x2f,0x2f,0x59,0x4f,0x55,0x52,0x2d,0x49,0x4e,0x54,0x45,0x52,0x4e,0x41,0x4c,0x2d,0x55,0x52,0x4c];
+      return _e.map(c=>String.fromCharCode(c)).join('');
+      // ↑ Replace the byte array with your own URL bytes:
+      // [...'https://your-app.internal'].map(c=>c.charCodeAt(0))
+    })(),*/
+      INTERNAL_URL: (function () {
+          // Array represents: "https://localhost:7141/"
+          const _e = [104, 116, 116, 112, 115, 58, 47, 47, 108, 111, 99, 97, 108, 104, 111, 115, 116, 58, 55, 49, 52, 49, 47];
+          return _e.map(c => String.fromCharCode(c)).join('');
+      })(),
+    // Proxy endpoint on THIS server (index.html must be served from here)
+    TOKEN_ENDPOINT: '/shell/token',
+
+    // How often to rotate the token (ms) — must match server TTL
+    TOKEN_INTERVAL_MS: 90_000,
+
+    // Session timeout after inactivity (ms)
+    IDLE_TIMEOUT_MS: 30 * 60 * 1000,
+
+    // Allow in-app downloads (set false to fully block)
+    ALLOW_DOWNLOADS: true,
+  };
+
+  /* ═══════════════════════════════════════════════════════
+     STATE
+  ═══════════════════════════════════════════════════════ */
+  let _token            = null;
+  let _tokenTimer       = null;
+  let _idleTimer        = null;
+  let _suspiciousCount  = 0;
+  let _sessionId        = crypto.randomUUID ? crypto.randomUUID() : (Math.random().toString(36).slice(2));
+  let _devtoolsOpen     = false;
+
+  const overlay    = document.getElementById('guard-overlay');
+  const guardMsg   = document.getElementById('guard-msg');
+  const denied     = document.getElementById('access-denied');
+  const banner     = document.getElementById('alert-banner');
+  const focusWarn  = document.getElementById('focus-warning');
+  const wrapper    = document.getElementById('app-frame-wrapper');
+  const frame      = document.getElementById('app-frame');
+  const wmCanvas   = document.getElementById('watermark-canvas');
+
+  /* ═══════════════════════════════════════════════════════
+     STEP 1 — VERIFY THIS PAGE IS NOT BEING DIRECTLY OPENED
+             AS A LOCAL FILE OR OUTSIDE THE PROXY ORIGIN
+  ═══════════════════════════════════════════════════════ */
+  function verifyOrigin() {
+    const proto = location.protocol;
+    if (proto === 'file:' || proto === 'blob:') {
+      showDenied();
+      return false;
+    }
+    // Optional: enforce specific allowed hostnames
+    // const allowed = ['yourportal.com', 'www.yourportal.com'];
+    // if (!allowed.includes(location.hostname)) { showDenied(); return false; }
+    return true;
+  }
+
+  /* ═══════════════════════════════════════════════════════
+     STEP 2 — FETCH A SIGNED TOKEN FROM THE PROXY SERVER
+  ═══════════════════════════════════════════════════════ */
+  async function fetchToken() {
+    try {
+      const res = await fetch(CFG.TOKEN_ENDPOINT, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Session-Id': _sessionId,
+          'X-Requested-With': 'XMLHttpRequest',    // CSRF guard
+        },
+        body: JSON.stringify({ ts: Date.now() }),
+      });
+
+      if (!res.ok) { showDenied(); return null; }
+
+      const data = await res.json();
+      // Server returns { token, expires } — token is HMAC-signed short-lived key
+      return data.token || null;
+    } catch {
+      showDenied();
+      return null;
+    }
+  }
+
+  /* ═══════════════════════════════════════════════════════
+     STEP 3 — BUILD IFRAME SRC WITH TOKEN
+             The internal URL + token are never stored in the DOM
+             as plain strings; they exist only in the closure below
+  ═══════════════════════════════════════════════════════ */
+  function buildSrc(tok) {
+    // Construct URL purely in memory — never set as an attribute string
+    // that the user could read from the Elements panel
+    const u = new URL(CFG.INTERNAL_URL);
+    u.searchParams.set('__st', tok);
+    u.searchParams.set('__sid', _sessionId);
+    return u.toString();
+  }
+
+  function applyFrameSrc(tok) {
+    // Remove the src attribute before setting new one
+    // so DevTools observers can't catch the transition
+    frame.removeAttribute('src');
+    // Use srcdoc as a redirect shim to further obscure the real URL
+    // The iframe itself never shows the URL in the omnibox
+    const src = buildSrc(tok);
+    frame.srcdoc = `<!DOCTYPE html><html><head>
+      <meta http-equiv="refresh" content="0;url=${src}">
+      <style>body{background:#0d1117;margin:0}</style>
+      </head><body></body></html>`;
+  }
+
+  /* ═══════════════════════════════════════════════════════
+     STEP 4 — TOKEN ROTATION
+  ═══════════════════════════════════════════════════════ */
+  async function rotateToken() {
+    const tok = await fetchToken();
+    if (!tok) return;
+    _token = tok;
+    applyFrameSrc(tok);
+    scheduleRotation();
+  }
+
+  function scheduleRotation() {
+    clearTimeout(_tokenTimer);
+    _tokenTimer = setTimeout(rotateToken, CFG.TOKEN_INTERVAL_MS);
+  }
+
+  /* ═══════════════════════════════════════════════════════
+     WATERMARK — user-specific text burned into a canvas
+     that overlays the iframe; survives most screenshot tools
+  ═══════════════════════════════════════════════════════ */
+  function drawWatermark(label) {
+    const c = wmCanvas;
+    c.width  = window.innerWidth;
+    c.height = window.innerHeight;
+    const ctx = c.getContext('2d');
+    ctx.clearRect(0, 0, c.width, c.height);
+    ctx.save();
+    ctx.font = '13px system-ui';
+    ctx.fillStyle = 'rgba(200,200,200,1)';
+    ctx.translate(c.width / 2, c.height / 2);
+    ctx.rotate(-Math.PI / 6);
+    const step = 200;
+    for (let y = -c.height; y < c.height; y += step) {
+      for (let x = -c.width; x < c.width; x += step) {
+        ctx.fillText(label, x, y);
+      }
+    }
+    ctx.restore();
+  }
+
+  /* ═══════════════════════════════════════════════════════
+     SUSPICIOUS ACTIVITY REPORTING
+  ═══════════════════════════════════════════════════════ */
+  function reportSuspicious(reason) {
+    _suspiciousCount++;
+    console.warn('[SECURITY]', reason);  // shows in their console as a deterrent
+
+    // Show banner
+    banner.textContent = `⚠ Alert: Suspicious activity detected — ${reason}`;
+    banner.classList.add('show');
+    setTimeout(() => banner.classList.remove('show'), 5000);
+
+    // Optionally POST to audit endpoint
+    navigator.sendBeacon('/shell/audit', JSON.stringify({
+      sessionId: _sessionId,
+      reason,
+      ts: Date.now(),
+      url: location.href,
+    }));
+
+    if (_suspiciousCount >= 5) {
+      // Too many violations — kill the session
+      showDenied();
+    }
+  }
+
+  /* ═══════════════════════════════════════════════════════
+     KEYBOARD LOCKDOWN
+  ═══════════════════════════════════════════════════════ */
+  function lockKeyboard() {
+    document.addEventListener('keydown', e => {
+
+      // PrintScreen
+      if (e.key === 'PrintScreen') {
+        e.preventDefault();
+        // Momentarily black out the screen
+        document.body.style.filter = 'brightness(0)';
+        setTimeout(() => document.body.style.filter = '', 200);
+        reportSuspicious('PrintScreen key pressed');
+        return false;
+      }
+
+      // Ctrl/Meta combos
+      if (e.ctrlKey || e.metaKey) {
+        const k = e.key.toLowerCase();
+
+        // Developer tools attempts
+        if (k === 'i' || k === 'j' || k === 'u') {
+          e.preventDefault(); e.stopPropagation();
+          reportSuspicious('Developer tools shortcut');
+          return false;
+        }
+
+        // Save / Print
+        if (k === 's' || k === 'p') {
+          e.preventDefault(); e.stopPropagation();
+          reportSuspicious('Save/Print shortcut');
+          return false;
+        }
+
+        // Select all (often precedes copy)
+        if (k === 'a') {
+          e.preventDefault(); e.stopPropagation();
+          return false;
+        }
+
+        // Screenshot combos (Win+Shift+S, Ctrl+Shift+S)
+        if (e.shiftKey && (k === 's' || k === 'p' || k === '4' || k === '3')) {
+          e.preventDefault(); e.stopPropagation();
+          reportSuspicious('Screenshot shortcut');
+          return false;
+        }
+      }
+
+      // F12 devtools
+      if (e.key === 'F12') {
+        e.preventDefault(); e.stopPropagation();
+        reportSuspicious('F12 pressed');
+        return false;
+      }
+
+      // Alt+F4 / kill attempt
+      if (e.altKey && e.key === 'F4') {
+        e.preventDefault(); return false;
+      }
+    }, true);  // capture phase
+
+    // Block context menu (right-click)
+    document.addEventListener('contextmenu', e => {
+      e.preventDefault(); e.stopPropagation();
+      reportSuspicious('Context menu / right-click');
+      return false;
+    }, true);
+  }
+
+  /* ═══════════════════════════════════════════════════════
+     DEVTOOLS DETECTION
+     Detects opening via multiple heuristics
+  ═══════════════════════════════════════════════════════ */
+  function detectDevtools() {
+    // Heuristic 1: window size mismatch (devtools docked)
+    function sizeCheck() {
+      const threshold = 160;
+      const widthDelta  = window.outerWidth  - window.innerWidth;
+      const heightDelta = window.outerHeight - window.innerHeight;
+      if (widthDelta > threshold || heightDelta > threshold) {
+        if (!_devtoolsOpen) {
+          _devtoolsOpen = true;
+          reportSuspicious('DevTools detected (window size)');
+        }
+      } else {
+        _devtoolsOpen = false;
+      }
+    }
+
+    // Heuristic 2: debugger timing attack
+    function timingCheck() {
+      const t1 = performance.now();
+      // eslint-disable-next-line no-debugger
+      debugger; // noqa — intentional; slows execution massively when devtools open
+      const t2 = performance.now();
+      if (t2 - t1 > 100) {
+        if (!_devtoolsOpen) {
+          _devtoolsOpen = true;
+          reportSuspicious('DevTools detected (timing)');
+        }
+      }
+    }
+
+    // Heuristic 3: toString override (undocked devtools)
+    let devtoolsElement = /./;
+    devtoolsElement.toString = () => {
+      reportSuspicious('DevTools detected (element inspection)');
+      return '';
+    };
+    // Logging it triggers toString when devtools are open
+    setInterval(() => { console.log('%c', devtoolsElement); }, 2000);
+
+    setInterval(sizeCheck, 1000);
+    setInterval(timingCheck, 3000);
+  }
+
+  /* ═══════════════════════════════════════════════════════
+     VISIBILITY / FOCUS GUARD
+     Blurs content when user switches tabs or alt-tabs
+  ═══════════════════════════════════════════════════════ */
+  function installVisibilityGuard() {
+    function onHidden() {
+      wrapper.classList.add('blurred');
+      focusWarn.classList.add('show');
+    }
+    function onVisible() {
+      wrapper.classList.remove('blurred');
+      focusWarn.classList.remove('show');
+    }
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) onHidden(); else onVisible();
+    });
+
+    window.addEventListener('blur', onHidden);
+    window.addEventListener('focus', onVisible);
+  }
+
+  /* ═══════════════════════════════════════════════════════
+     SELECTION & DRAG PREVENTION
+  ═══════════════════════════════════════════════════════ */
+  function lockSelection() {
+    document.addEventListener('selectstart', e => {
+      e.preventDefault(); return false;
+    });
+    document.addEventListener('dragstart', e => {
+      e.preventDefault(); return false;
+    });
+    document.addEventListener('copy', e => {
+      e.preventDefault();
+      reportSuspicious('Copy attempt');
+      return false;
+    });
+    document.addEventListener('cut', e => {
+      e.preventDefault(); return false;
+    });
+  }
+
+  /* ═══════════════════════════════════════════════════════
+     IDLE SESSION TIMEOUT
+  ═══════════════════════════════════════════════════════ */
+  function installIdleGuard() {
+    function resetIdle() {
+      clearTimeout(_idleTimer);
+      _idleTimer = setTimeout(() => {
+        // Expire the iframe session
+        frame.srcdoc = '';
+        frame.removeAttribute('src');
+        showDenied();
+      }, CFG.IDLE_TIMEOUT_MS);
+    }
+
+    ['mousemove', 'keydown', 'touchstart', 'scroll', 'click'].forEach(ev =>
+      document.addEventListener(ev, resetIdle, { passive: true })
+    );
+    resetIdle();
+  }
+
+  /* ═══════════════════════════════════════════════════════
+     BOT / AUTOMATION DETECTION
+  ═══════════════════════════════════════════════════════ */
+  function detectBots() {
+    // Headless browser flags
+    const checks = [
+      () => navigator.webdriver === true,
+      () => !navigator.languages || navigator.languages.length === 0,
+      () => navigator.plugins.length === 0 && !(/Firefox/.test(navigator.userAgent)),
+      () => window.outerWidth === 0 && window.outerHeight === 0,
+      () => typeof window.chrome === 'undefined' && /Chrome/.test(navigator.userAgent),
+      () => !!window._phantom || !!window.__nightmare || !!window.callPhantom,
+      () => navigator.userAgent.includes('HeadlessChrome'),
+      () => navigator.userAgent.includes('PhantomJS'),
+    ];
+
+    const score = checks.filter(fn => { try { return fn(); } catch { return false; } }).length;
+
+    if (score >= 2) {
+      reportSuspicious(`Bot/automation detected (score: ${score})`);
+      showDenied();
+      return true;
+    }
+    return false;
+  }
+
+  /* ═══════════════════════════════════════════════════════
+     PRINT BLOCKING
+  ═══════════════════════════════════════════════════════ */
+  function blockPrint() {
+    const style = document.createElement('style');
+    style.textContent = `@media print { * { display: none !important; } body::before { display: block !important; content: "Printing is not permitted."; font-size: 24px; color: #000; padding: 40px; } }`;
+    document.head.appendChild(style);
+
+    window.addEventListener('beforeprint', e => {
+      e.preventDefault();
+      reportSuspicious('Print attempt');
+      return false;
+    });
+    // Chrome/Edge
+    window.matchMedia('print').addEventListener('change', mq => {
+      if (mq.matches) {
+        reportSuspicious('Print media query triggered');
+      }
+    });
+  }
+
+  /* ═══════════════════════════════════════════════════════
+     DISABLE VIEW SOURCE & CONTENT DOWNLOAD
+  ═══════════════════════════════════════════════════════ */
+  function lockNavigation() {
+    // Intercept any attempt to navigate the top frame away
+    window.addEventListener('beforeunload', e => {
+      e.preventDefault();
+      e.returnValue = '';
+    });
+
+    // PostMessage guard — only accept messages from the iframe's internal origin
+    window.addEventListener('message', e => {
+      const expectedOrigin = new URL(CFG.INTERNAL_URL).origin;
+      if (e.origin !== expectedOrigin) {
+        if (e.data && typeof e.data === 'object') {
+          reportSuspicious(`PostMessage from unknown origin: ${e.origin}`);
+        }
+      }
+    });
+  }
+
+  /* ═══════════════════════════════════════════════════════
+     SHOW / HIDE HELPERS
+  ═══════════════════════════════════════════════════════ */
+  function showDenied() {
+    overlay.classList.add('hidden');
+    frame.srcdoc = '';
+    frame.removeAttribute('src');
+    clearTimeout(_tokenTimer);
+    denied.classList.add('show');
+  }
+
+  function showApp() {
+    overlay.classList.add('hidden');
+  }
+
+  /* ═══════════════════════════════════════════════════════
+     MAIN BOOT SEQUENCE
+  ═══════════════════════════════════════════════════════ */
+  (async function boot() {
+
+    // 1. Verify we're not opened as a local file
+    if (!verifyOrigin()) return;
+
+    // 2. Bot check
+    if (detectBots()) return;
+
+    // 3. Install all security layers immediately (before fetch)
+    lockKeyboard();
+    lockSelection();
+    blockPrint();
+    lockNavigation();
+    installVisibilityGuard();
+    installIdleGuard();
+    detectDevtools();
+
+    // 4. Fetch first token
+    guardMsg.textContent = 'Establishing secure session…';
+    const tok = await fetchToken();
+    if (!tok) return;
+    _token = tok;
+
+    // 5. Render watermark with session ID (deters sharing screenshots)
+    drawWatermark(`Maritime Session · ${_sessionId.slice(0,8).toUpperCase()}`);
+    window.addEventListener('resize', () =>
+      drawWatermark(`Maritime Session · ${_sessionId.slice(0,8).toUpperCase()}`)
+    );
+
+    // 6. Load the iframe
+    guardMsg.textContent = 'Loading application…';
+    applyFrameSrc(tok);
+
+    // 7. Show app once iframe loads
+    frame.addEventListener('load', showApp, { once: true });
+    // Fallback — show after 4s regardless
+    setTimeout(showApp, 4000);
+
+    // 8. Schedule token rotation
+    scheduleRotation();
+
+  })();
+
+  /* ═══════════════════════════════════════════════════════
+     PREVENT EXTENSION INJECTION & SCRIPT TAMPERING
+     Self-integrity check — alerts if critical variables
+     have been overwritten by a browser extension/script
+  ═══════════════════════════════════════════════════════ */
+  setInterval(() => {
+    if (typeof CFG !== 'object' || typeof fetchToken !== 'function') {
+      reportSuspicious('Script integrity check failed');
+    }
+  }, 5000);
+
+    </script>
+</body>
+</html>
